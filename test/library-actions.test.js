@@ -33,3 +33,33 @@ test('media reports validate episodes, stay private and can be reviewed without 
 test('reader preferences persist per profile, reject invalid values and chapter discussions stay separated',async t=>{const {request}=await fixture(t);const url='/api/profiles/p/reader-preferences';assert.equal((await request('b',url)).status,403);const prefs={layout:'webtoon',direction:'ltr',fit:'width',zoom:150};assert.equal((await request('a',url,'PUT',prefs)).status,200);assert.deepEqual(await(await request('a',url)).json(),prefs);assert.equal((await request('a',url,'PUT',{...prefs,zoom:999})).status,400);
   const base='/api/discussions/manga%3Am';const post=await request('a',base,'POST',{episode:'Chapter 1',text:'Chapter-specific discussion'});assert.equal(post.status,201);assert.equal((await(await request('b',base+'?episode=Chapter%202')).json()).length,0);assert.equal((await(await request('b',base+'?episode=Chapter%201')).json()).length,1);assert.equal((await request('b',base,'POST',{episode:'Missing',text:'Not valid'})).status,404);
 });
+
+test('profile writes behind TLS termination require same-origin browser metadata or an explicit origin', async t => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE my_list(profile_id TEXT, item_type TEXT, item_id TEXT)');
+  const app = express();
+  let configured = '';
+  registerLibraryActions(app, {db, publicOrigin: () => configured});
+  app.post('/api/profiles', (req, res) => res.sendStatus(201));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => {server.close(); db.close();});
+  const target = 'http://127.0.0.1:' + server.address().port;
+  const external = 'https://media.example:7447';
+  async function post(origin, site) {
+    const headers = {Origin: origin};
+    if (site) headers['Sec-Fetch-Site'] = site;
+    const r = await fetch(target + '/api/profiles', {method:'POST', headers});
+    await r.text();
+    return r.status;
+  }
+  assert.equal(await post(target), 201);
+  assert.equal(await post(external, 'same-origin'), 201);
+  for (const site of [undefined, 'cross-site', 'same-site', 'none'])
+    assert.equal(await post(external, site), 403);
+  for (const origin of ['null', 'https://', external + '/path', 'http://media.example'])
+    assert.equal(await post(origin, 'same-origin'), 403);
+  configured = external;
+  assert.equal(await post(external), 201);
+  assert.equal(await post('https://other.example', 'same-origin'), 403);
+});

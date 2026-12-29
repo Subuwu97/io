@@ -9,7 +9,20 @@ function registerLibraryActions(app,{db,requireAuth,getLibrary,publicOrigin=()=>
     CREATE INDEX IF NOT EXISTS media_report_queue ON media_reports(status,created_at);
     CREATE TABLE IF NOT EXISTS library_action_audit(id TEXT PRIMARY KEY,actor_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,kind TEXT NOT NULL,item_id TEXT NOT NULL,old_status TEXT NOT NULL,new_status TEXT NOT NULL,created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS reader_preferences(profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,layout TEXT NOT NULL,direction TEXT NOT NULL,fit TEXT NOT NULL,zoom INTEGER NOT NULL);`);
-  app.use(['/api/library-actions','/api/admin/library-actions','/api/profiles'],(req,res,next)=>{if(!['GET','HEAD','OPTIONS'].includes(req.method)&&req.headers.origin&&!new Set([`${req.protocol}://${req.get('host')}`,publicOrigin()]).has(req.headers.origin))return res.status(403).json({error:'Request origin is not allowed'});next();});
+  app.use(['/api/library-actions','/api/admin/library-actions','/api/profiles'], (req,res,next) => {
+    const origin = req.headers.origin;
+    if (!origin || ['GET','HEAD','OPTIONS'].includes(req.method)) return next();
+    const configured = publicOrigin();
+    if (origin === req.protocol + '://' + req.get('host') || origin === configured) return next();
+
+    // TLS termination can rewrite both Host and protocol. Fetch Metadata
+    // describes the browser's original request, before proxy rewriting.
+    if (req.baseUrl === '/api/profiles' && !configured && req.protocol === 'http' &&
+        req.get('Sec-Fetch-Site') === 'same-origin' && origin.startsWith('https://')) {
+      if (URL.canParse(origin) && new URL(origin).origin === origin) return next();
+    }
+    return res.status(403).json({error:'Request origin is not allowed'});
+  });
   function admin(req,res){const a=requireAuth(req,res);if(a&&a.role!=='admin'){res.status(403).json({error:'Administrator access required'});return null;}return a;}
   function profile(req,res,a){if(!a)return null;const p=db.prepare('SELECT * FROM profiles WHERE id=? AND account_id=?').get(req.params.id,a.id);if(!p)res.status(403).json({error:'Profile not available'});return p;}
   const item=(type,id)=>type==='anime'?getLibrary().getShow(id):type==='manga'?getLibrary().getManga(id):null;
